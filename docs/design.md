@@ -1,239 +1,74 @@
-# Design Document — Honor of Kings IMS
+# How the team manager works
 
-## 1. Package Structure
+[Project home](../README.md) · [UML class diagram](uml.png) · [Manual tests](test-cases.md)
 
-```text
-src/
-├── Main.java                          # Entry point, console menu routing
-├── model/                             # Domain entity classes (15 files)
-│   ├── Person.java                    # Abstract superclass
-│   ├── Player.java                    # Player entity extends Person
-│   ├── Admin.java                     # Admin entity extends Person
-│   ├── Hero.java                      # Hero entity with Cloneable
-│   ├── Equipment.java                 # Equipment entity
-│   ├── Team.java                      # Team entity
-│   ├── MatchRecord.java              # Match record entity
-│   ├── Performance.java              # Player single-match stats
-│   ├── Skill.java                     # Skill entity
-│   ├── Lingbao.java                   # Pet system, implements Interactable
-│   ├── HeroType.java                  # Enum: TANK/WARRIOR/ASSASSIN/MAGE/MARKSMAN/SUPPORT
-│   ├── EquipmentType.java             # Enum: ATTACK/DEFENSE/MAGIC/BOOTS/JUNGLE/SUPPORT
-│   ├── MatchResult.java               # Enum: WIN/LOSE
-│   ├── Searchable.java                # Generic interface<T>
-│   └── Interactable.java             # Interface for interactive objects
-├── service/                           # Business logic layer (3 files)
-│   ├── GameDataManager.java           # Central in-memory data store + queries
-│   ├── AuthenticationService.java     # Login authentication
-│   └── FileStorageService.java        # File I/O persistence
-└── util/                              # Utility / algorithm layer (4 files)
-    ├── DataInitializer.java           # Initial dataset generator
-    ├── CombatSimulator.java           # Turn-based battle engine
-    ├── LeaderboardUtil.java           # Battle power ranking
-    └── RecommendationEngine.java      # Hero & equipment recommendation
-```
+## One hero, two owners
 
-**Design principle**: Three-layer architecture — `model` holds data and behavior, `service` manages business logic and data access, `util` provides standalone algorithms. `Main.java` only handles I/O and menu routing; no business logic leaks into the View layer.
+A catalogue entry answers “What kind of hero is Arthur?” A player’s copy answers “What is this Arthur wearing?” These questions look similar in the menu, but they require different objects.
 
----
+[DataInitializer](../src/util/DataInitializer.java) creates a catalogue, then calls [Hero.clone()](../src/model/Hero.java) when assigning heroes to players. The copy gets a new equipment list and a new `Equipment` object for every item. Changing a copied item’s bonus therefore won’t alter the original. The skill list has a different policy. The list itself is copied, but its `Skill` objects are shared.
 
-## 2. Class Design Decisions
+There’s an important exception after a reload. [FileStorageService](../src/service/FileStorageService.java) resolves hero IDs back to catalogue objects. Two players with the same hero ID can then share the same object. The file format currently records ownership, without separate builds for each owner.
 
-### 2.1 Inheritance: `Person` → `Player` / `Admin`
+## From a menu choice to a result
 
-**Decision**: Extract shared identity fields (`id`, `name`, `password`, `email`, `registrationDate`) into an abstract `Person` class rather than duplicating them in `Player` and `Admin`.
+| Step | Code | Responsibility |
+| --- | --- | --- |
+| Choose a role | [Main](../src/Main.java) and [AuthenticationService](../src/service/AuthenticationService.java) | Read console input and select the player or admin menu. |
+| Find a player | [GameDataManager](../src/service/GameDataManager.java) | Resolve an exact ID with a map, or scan names and IDs for a case-insensitive substring. |
+| Inspect a team | [Team](../src/model/Team.java) and [MatchRecord](../src/model/MatchRecord.java) | Link the captain and members to the two sides of each match. |
+| Compare players | [LeaderboardUtil](../src/util/LeaderboardUtil.java) | Sort by battle power and then level, both descending. Display up to ten rows. |
 
-**Rationale**:
-- Eliminates code duplication for authentication and identity management.
-- `AuthenticationService` operates on `Person` references, supporting polymorphism.
-- Future roles (e.g., `Moderator`) can extend `Person` without touching existing code.
+`Person` holds identity fields common to `Player` and `Admin`. Using [Searchable<T>](../src/model/Searchable.java) with `Player` lets the caller work directly with a `List<Player>`. The console uses `search` for keyword lookup. The more general `filterByCriteria` method still returns an empty list.
 
-### 2.2 Association: `Player` owns `Hero`, `Lingbao`, `Equipment`, `MatchRecord`
+[Lingbao](../src/model/Lingbao.java) implements the [Interactable](../src/model/Interactable.java) interface. For a fresh `P001` profile, interacting with Little Kun adds 500 growth and 50 affection. Feeding adds 2,000 growth. The blessing check requires at least 18,000 growth and a trigger count below two.
 
-**Decision**: `Player` holds `List<Hero>`, `List<Equipment>`, `List<MatchRecord>`, and a `Lingbao` reference via composition (fields declared in `Player`, not inherited).
+## How a recommendation earns its score
 
-**Rationale**:
-- Models the 1:N relationship: one player can own many heroes, but each hero copy belongs to one player.
-- `Lingbao` is a 1:1 association — each player has exactly one pet.
-- Equipment list is distinct from hero equipment: `Player.equipments` stores an inventory, while `Hero.equippedEquipments` stores equipped items.
+[RecommendationEngine](../src/util/RecommendationEngine.java) removes heroes already owned by the player. For each remaining hero, it combines two signals.
 
-### 2.3 Deep Copy in `Hero.clone()`
+- **Role match** adds 60 points if the player already owns a hero of that type.
+- **Roster coverage** adds up to 40 points. For each recorded match, the program checks whether any member of either side owns the hero. Multiple owners still count as one match.
 
-**Decision**: `Hero` implements `Cloneable` with a custom `clone()` that performs deep copies of both `List<Skill>` and `List<Equipment>`.
+For example, a familiar role appearing in 9 of 10 match rosters scores `60 + 0.4 × 90 = 96`. An unfamiliar role can score at most 40. A familiar role therefore always wins this comparison, even at zero coverage.
 
-**Rationale**:
-- Without deep copy, multiple players sharing the same hero would share the same skill/equipment references, causing mutations in one player to affect others.
-- `DataInitializer` calls `.clone()` when assigning heroes to players, ensuring data isolation.
-- Equipment objects are individually reconstructed via `new Equipment(...)` in the clone loop.
+The console labels roster coverage “Pick Rate”. This estimate depends on current membership and ownership. It cannot identify the exact hero selected in a past game.
 
-### 2.4 Interfaces: `Searchable<T>` and `Interactable`
+### Equipment
 
-**Searchable<T>**: A generic contract with three methods — `search(keyword)`, `findById(id)`, `filterByCriteria(criteria)`. Implemented by `GameDataManager` for type-safe player queries.
+The recommendation menu filters the catalogue by role, then ranks compatible items by the number of equipped copies across players’ heroes. It returns up to five items. The separate score ranking uses `10 × usage count + attack bonus + defence bonus`.
 
-**Decision**: Use generics rather than `Object` or `List<?>`.
+| Hero type | Compatible item types |
+| --- | --- |
+| Warrior | Attack, defence |
+| Mage | Magic |
+| Tank | Defence |
+| Assassin | Attack |
+| Marksman | Attack, boots |
+| Support | Support, magic |
 
-**Rationale**:
-- The initial Architect Agent proposed `List<Object>`, which would require unsafe casting.
-- `Searchable<Player>` ensures compile-time type checking — the compiler rejects attempts to search for non-Player types.
-- Follows the course rubric requirement to demonstrate generics understanding.
+## How a duel ends
 
-**Interactable**: Defines three interaction methods — `interact(Player)`, `upgrade()`, `use()`. Implemented by `Lingbao`.
+The admin menu passes the first two teams returned by the manager to [CombatSimulator](../src/util/CombatSimulator.java). This list comes from a map, so the order does not imply a ranking. Each captain contributes the first hero on their roster. A missing captain or empty roster stops the simulation.
 
-**Rationale**:
-- Decouples the pet system from the console UI. `Main.java` calls `interact()/upgrade()/use()` polymorphically without knowing Lingbao internals.
-- Allows future interactive objects (e.g., `Shop`, `QuestNPC`) to implement the same interface.
+1. Add equipment bonuses to the attacker’s attack and defender’s defence.
+2. A 15% dodge roll can end the turn with zero damage.
+3. A hit deals at least 10 damage. Its base value is `max(10, attack − defence)`.
+4. A successful 25% critical roll multiplies that value by 1.5 and truncates the fractional part.
+5. Subtract damage from the defender’s local HP. Once HP reaches zero or below, announce the winner before the next attack.
 
-### 2.5 Collections: `HashMap` in `GameDataManager`
+The simulator keeps two local HP counters, so even two copies of the same hero can face each other. A duel prints a result without changing the stored health values or adding a match record.
 
-**Decision**: Use five `HashMap<String, T>` maps for O(1) entity lookup by ID.
+## What survives a restart
 
-**Rationale**:
-- ID-based queries dominate the system (find player by ID, find hero by ID, etc.).
-- `ArrayList` would require O(n) scans; `HashMap` reduces this to O(1).
-- `HashSet` is used in `getCompatibleEquipments` for deduplication when collecting equipment recommendations.
+The admin save command writes `system_backup.txt` in the working directory. It uses pipe-separated fields and comma-separated ID lists. The loader creates objects first, then resolves equipment, heroes, team members, captains and match participants.
 
-### 2.6 CombatSimulator Design
+| Saved section | What the loader reconstructs |
+| --- | --- |
+| `[EQUIPMENTS]` | Item IDs, names, categories, bonuses and prices |
+| `[HEROES]` | Hero stats and equipment references |
+| `[PLAYERS]` | Account details, progress fields and hero IDs |
+| `[TEAMS]` | Team identity, membership and captain |
+| `[MATCH_RECORDS]` | Competing teams and the winner |
 
-**Decision**: Turn-based while-loop where two teams' top heroes alternate attacks until one hero's HP reaches zero.
-
-**Key design points**:
-- **Dodge (15%)**: `random.nextInt(100) < 15` → attack misses, no damage dealt.
-- **Critical hit (25%)**: `random.nextInt(100) < 25` → damage multiplied by 2.
-- **Equipment aggregation**: Total attack = base attack + sum of all equipped items' `attackBonus`. Total defense = base defense + sum of all equipped items' `defenseBonus`.
-- **No draws**: After each attack, the defender's HP is checked. If ≤ 0, the loop breaks immediately with a definitive winner. This eliminates the non-canonical MOBA "draw" scenario present in the initial AI implementation.
-
-### 2.7 RecommendationEngine Algorithm
-
-**Hero Recommendation**: `score = pickRate × 0.4 + typeMatchBonus × 0.6`
-- `pickRate` = percentage of matches where the hero appears (0–100).
-- `typeMatchBonus` = 100 if the recommended hero's type matches one of the player's existing hero types, else 0.
-
-**Equipment Recommendation**: Equipment sorted by global usage frequency, filtered to only show items compatible with the hero's type.
-
-**Equipment Score Ranking**: `score = usageCount × 10 + attackBonus + defenseBonus`
-
-### 2.8 FileStorageService Format
-
-**Decision**: Use a structured pipe-delimited text format with section headers.
-
-```
-[EQUIPMENTS]
-E001|Infinity Edge|ATTACK|70|0|2140
-...
-[HEROES]
-H001|Arthur|WARRIOR|220|120|3200
-...
-```
-
-**Rationale**:
-- Human-readable for debugging.
-- No external library dependency (pure `BufferedReader`/`BufferedWriter`).
-- Deferred relationship resolution: all entities are created first, then cross-references (hero↔equipment, player↔hero, team↔member) are resolved via ID maps in a second pass.
-
----
-
-## 3. Enums Design
-
-| Enum | Values | Why these values |
-|------|--------|-----------------|
-| `HeroType` | TANK, WARRIOR, ASSASSIN, MAGE, MARKSMAN, SUPPORT | Maps to in-game Honor of Kings roles; determines equipment compatibility |
-| `EquipmentType` | ATTACK, DEFENSE, MAGIC, BOOTS, JUNGLE, SUPPORT | Maps to game item categories; determines hero-type compatibility |
-| `MatchResult` | WIN, LOSE | Binary outcome — draws are eliminated by CombatSimulator design |
-
-**Equipment compatibility matrix**:
-
-| HeroType | Compatible EquipmentType |
-|----------|-------------------------|
-| TANK | DEFENSE |
-| WARRIOR | ATTACK, DEFENSE |
-| ASSASSIN | ATTACK |
-| MAGE | MAGIC |
-| MARKSMAN | ATTACK, BOOTS |
-| SUPPORT | SUPPORT, MAGIC |
-
----
-
-## 4. Data Flow
-
-### 4.1 Startup Flow
-```text
-Main.main()
-  → FileStorageService.loadSystemData()     [if backup exists]
-    → Parse sections → create objects → resolve relationships
-  → DataInitializer.initData()              [fallback if no backup]
-    → generateEquipments() → generateHeroes() → generatePlayers()
-    → generateTeams() → generateMatchRecords()
-  → Main.showMainMenu()
-```
-
-### 4.2 Player Lookup Flow
-```text
-Admin selects "1. Player Lookup"
-  → Main reads keyword from Scanner
-  → GameDataManager.search(keyword)         [Searchable<Player>]
-    → Filter players HashMap by name/ID match
-    → Return List<Player>
-  → For each player:
-    → GameDataManager.getPlayerTeam(player) [iterate teams to find membership]
-    → GameDataManager.calculatePlayerWinRate(player) [stream matchRecords]
-    → Display player info in console
-```
-
-### 4.3 Combat Simulation Flow
-```text
-Admin selects "3. Combat Simulation"
-  → Main retrieves top 2 teams from GameDataManager
-  → CombatSimulator.simulateMatch(team1, team2)
-    → Select top battle-power hero from each team
-    → Display equipment stats
-    → while (h1.HP > 0 && h2.HP > 0):
-      → Hero 1 attacks Hero 2 [dodge/crit checks]
-      → if Hero 2 HP ≤ 0: break, Team 1 wins
-      → Hero 2 attacks Hero 1 [dodge/crit checks]
-      → if Hero 1 HP ≤ 0: break, Team 2 wins
-    → Print combat report
-```
-
-### 4.4 Save/Load Flow
-```text
-Save:
-  Admin selects "6. Save System Data to File"
-  → FileStorageService.saveSystemData(manager)
-    → Write [EQUIPMENTS] section
-    → Write [HEROES] section with equipment IDs comma-separated
-    → Write [PLAYERS] section with hero IDs comma-separated
-    → Write [TEAMS] section with member IDs comma-separated
-    → Write [MATCH_RECORDS] section
-
-Load:
-  Program starts → FileStorageService.loadSystemData(manager)
-    → Read and parse each section
-    → Phase 1: Create all entities without relationships
-    → Phase 2: Resolve hero↔equipment links
-    → Phase 3: Resolve player↔hero links
-    → Phase 4: Resolve team↔member links
-    → Phase 5: Resolve match↔team links
-```
-
----
-
-## 5. Key Design Trade-offs
-
-| Trade-off | Decision | Why |
-|-----------|----------|-----|
-| In-memory vs. database | In-memory `HashMap` | Simplicity; no external dependency; sufficient for coursework scale |
-| `clone()` vs. copy constructor | `clone()` with `Cloneable` | Demonstrates understanding of Java's built-in cloning mechanism |
-| Plain-text passwords vs. hashing | Plain text | Coursework scope; noted as limitation in README |
-| Console vs. GUI | Console | Core requirement; GUI is extra credit not attempted |
-| `filterByCriteria` stub | Returns empty list | Method declared for interface completeness; actual filtering delegated to `search()` |
-| `Player.equipments` / `matchRecords` not populated | Empty lists | Fields exist for UML completeness; actual data flows through `Hero.equippedEquipments` and `Team`-based match queries |
-
----
-
-## 6. UML Class Diagram
-
-The full UML class diagram is available at `docs/uml.png` (288 KB, PlantUML-generated). It shows:
-- 16 domain classes + 3 enums + 2 interfaces
-- Inheritance: `Person` ← `Player`, `Admin`
-- Interface implementation: `Interactable` ← `Lingbao`; `Searchable<Player>` ← `GameDataManager`
-- Associations: Player–Hero (1:N), Player–Lingbao (1:1), Team–Player (1:N), MatchRecord–Team (2:1), Hero–Equipment (1:N)
-- Dependencies: Service/Util classes depend on GameDataManager
+The initial dataset produces 63 records across these five sections. Rebuilding those records does not recover the original match timestamps, per-player match performances or a pet’s growth history. Treat the file as local demo data and keep it private.

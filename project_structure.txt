@@ -1,47 +1,20 @@
-D:.
-|   .gitignore
-|   git-history.txt
-|   project_structure.txt
-|   README.md
-|
-+---ai
-|       agent-log.md
-|       prompts.md
-|       reflection.md
-|
-+---docs
-|       design.md
-|       plan.md
-|       test-cases.md
-|       uml.png
-|
-\---src
-    |   Main.java
-    |
-    +---model
-    |       Admin.java
-    |       Equipment.java
-    |       EquipmentType.java
-    |       Hero.java
-    |       HeroType.java
-    |       Interactable.java
-    |       Lingbao.java
-    |       MatchRecord.java
-    |       MatchResult.java
-    |       Performance.java
-    |       Person.java
-    |       Player.java
-    |       Searchable.java
-    |       Skill.java
-    |       Team.java
-    |
-    +---service
-    |       AuthenticationService.java
-    |       FileStorageService.java
-    |       GameDataManager.java
-    |
-    \---util
-            CombatSimulator.java
-            DataInitializer.java
-            LeaderboardUtil.java
-            RecommendationEngine.java
+JavaCourseWork-Public/
+|-- README.md                    English guide and demo accounts
+|-- README.zh-CN.md              Chinese guide
+|-- docs/
+|   |-- design.md                Object ownership, ranking, combat and storage
+|   |-- plan.md                  Scope and possible improvements
+|   |-- test-cases.md            Manual test cases
+|   +-- uml.png                  Class diagram
++-- src/
+    |-- Main.java                Application entry point and console menus
+    |-- model/                   Domain objects, interfaces and enums
+    |-- service/
+    |   |-- AuthenticationService.java
+    |   |-- FileStorageService.java
+    |   +-- GameDataManager.java
+    +-- util/
+        |-- CombatSimulator.java
+        |-- DataInitializer.java
+        |-- LeaderboardUtil.java
+        +-- RecommendationEngine.java
